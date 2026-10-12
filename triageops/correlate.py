@@ -69,7 +69,10 @@ def correlate(db_path: Path = DB_PATH, window: int = WINDOW_SECONDS) -> tuple[in
             sigs = [x[3] for x in g]
             sevs = [x[4] for x in g if x[4] is not None]
             top_sev = min(sevs) if sevs else None  # Suricata: 1 = most severe
-            top_sig = max(set(sigs), key=sigs.count)
+            sev_of = {}
+            for x in g:
+                sev_of[x[3]] = min(sev_of.get(x[3], 99), x[4] if x[4] is not None else 99)
+            top_sig = min(set(sigs), key=lambda s: (sev_of[s], -sigs.count(s), s))
             cur = conn.execute(
                 """INSERT INTO incidents
                 (host, peer, first_seen, last_seen, alert_count,
