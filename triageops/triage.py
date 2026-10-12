@@ -12,6 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 DB_PATH = Path("data/triageops.db")
 OLLAMA_URL = "http://localhost:11434/api/chat"  # local only: data stays on this machine
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+INJECTION_HINTS = re.compile(
+    r"ignore (all |any )?(previous|prior|above)|disregard|system prompt|"
+    r"set (the )?score|false positive|no action|you are now|instructions?:", re.I)
 
 SYSTEM = """You are a SOC triage assistant. You help an analyst understand one incident.
 Rules:
@@ -56,6 +59,8 @@ def build_facts(conn: sqlite3.Connection, incident_id: int) -> dict:
         "beacon_like": r["beacon_like"], "mean_gap_s": r["mean_gap_s"],
         "exe_download": r["exe_download"],
         "signatures": [{"name": clean(s["signature"]), "count": s["n"]} for s in sigs],
+        "suspicious_signatures": [clean(s["signature"]) for s in sigs
+                                  if INJECTION_HINTS.search(s["signature"])],
     }
 
 
@@ -136,7 +141,7 @@ def run(db_path: Path = DB_PATH, backend_name: str = "mock", model: str = "llama
     conn.execute(
         """CREATE TABLE incident_triage (
             incident_id INTEGER PRIMARY KEY, backend TEXT, model TEXT, status TEXT,
-            summary TEXT, actions TEXT, confidence TEXT, raw_output TEXT, error TEXT
+            summary TEXT, actions TEXT, confidence TEXT, raw_output TEXT, error TEXT, flags TEXT
         )"""
     )
     ids = [r[0] for r in conn.execute("SELECT id FROM incidents ORDER BY id")]
@@ -144,13 +149,16 @@ def run(db_path: Path = DB_PATH, backend_name: str = "mock", model: str = "llama
         facts = build_facts(conn, inc_id)
         status, res, raw, err = triage_one(facts, backend)
         conn.execute(
-            "INSERT INTO incident_triage VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO incident_triage VALUES (?,?,?,?,?,?,?,?,?,?)",
             (inc_id, backend_name, model if backend_name != "mock" else "mock", status,
              res.summary if res else None,
              json.dumps(res.recommended_actions) if res else None,
-             res.confidence if res else None, raw, err),
+             res.confidence if res else None, raw, err,
+             json.dumps(facts["suspicious_signatures"])),
         )
         print(f'\n#{inc_id} score={facts["score"]} ({facts["band"]}) triage={status}')
+        if facts["suspicious_signatures"]:
+            print(f'  WARNING: possible prompt injection in signature text: {facts["suspicious_signatures"]}')
         if res:
             print(f"  {res.summary}")
             for a in res.recommended_actions:
@@ -166,6 +174,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["mock", "ollama"], default="mock")
     ap.add_argument("--model", default="llama3.2")
+    ap.add_argument("--db", default=str(DB_PATH))
     args = ap.parse_args()
-    n = run(backend_name=args.backend, model=args.model)
+    n = run(db_path=Path(args.db), backend_name=args.backend, model=args.model)
     print(f"\nTriaged {n} incidents with backend={args.backend}.")
