@@ -1,0 +1,8 @@
+[server]
+# Listen on this machine only. The default exposes the dashboard to the whole network,
+# and this dashboard has no login.
+address = "127.0.0.1"
+
+[browser]
+# Keep the tool fully local: no anonymous usage statistics.
+gatherUsageStats = false
