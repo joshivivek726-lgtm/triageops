@@ -20,9 +20,14 @@ ATTACK_RULES = [
 BEACON_TECHNIQUE = ("T1071", "Application Layer Protocol", "Command and Control")
 
 
-def map_attack(signatures: list[str], beacon_like) -> list[dict]:
-    """Return the ATT&CK techniques suggested by signature text and beacon timing."""
+KNOWN = {t[0]: t for _, t in ATTACK_RULES}
+
+
+def map_attack(signatures: list[str], beacon_like, suricata_ids=()) -> list[dict]:
+    """Return ATT&CK techniques from signature text, beacon timing, and Suricata's own metadata."""
     found = {}
+    for tid in suricata_ids:
+        found[tid] = KNOWN.get(tid, (tid, "(name not in local table)", "unknown"))
     for sig in signatures:
         for pattern, tech in ATTACK_RULES:
             if pattern.search(sig):
@@ -86,7 +91,11 @@ def score_all(db_path: Path = DB_PATH) -> int:
         sigs = [r[0] for r in conn.execute(
             "SELECT signature FROM alerts WHERE incident_id = ?", (row["id"],))]
         score, reasons = score_incident(row, sigs)
-        techniques = map_attack(sigs, row["beacon_like"])
+        suri_ids = {t for (m,) in conn.execute(
+            "SELECT DISTINCT mitre_techniques FROM alerts "
+            "WHERE incident_id = ? AND mitre_techniques IS NOT NULL",
+            (row["id"],)) for t in m.split(",")}
+        techniques = map_attack(sigs, row["beacon_like"], sorted(suri_ids))
         conn.execute(
             "INSERT INTO incident_scores VALUES (?,?,?,?,?)",
             (row["id"], score, band(score), json.dumps(reasons), json.dumps(techniques)),

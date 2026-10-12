@@ -60,3 +60,9 @@ def test_attack_mapping_from_signatures():
 def test_beacon_adds_t1071():
     ids = {t["id"] for t in map_attack(["ET INFO unrelated"], 1)}
     assert ids == {"T1071"}
+
+
+def test_suricata_metadata_is_merged_with_keyword_mapping():
+    sigs = ["ET MALWARE Malicious SSL certificate detected"]
+    ids = {t["id"] for t in map_attack(sigs, 0, ["T1071"])}
+    assert ids == {"T1071", "T1573"}
