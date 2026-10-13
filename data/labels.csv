@@ -1,0 +1,6 @@
+incident_key,peer,is_malicious,role,campaign,expected_band,justification
+10.0.90.215|209.141.34.8|2019-03-18T21:47:04.645061-0400,209.141.34.8,yes,payload_delivery,remcos,High,"PDF IOC list: GET /test1.exe from 209.141.34.8 (811,520-byte PE32, first EXE retrieved for Remcos RAT). Payload delivered to the host."
+10.0.90.215|103.1.184.108|2019-03-18T21:49:45.051844-0400,103.1.184.108,yes,c2,remcos,High,"PDF IOC list: Remcos RAT traffic to 103.1.184.108 port 2404 (toptoptop1.online). Active remote control of the host."
+10.0.90.215|217.23.14.81|2019-03-18T21:49:46.223960-0400,217.23.14.81,yes,payload_delivery,dridex,High,"PDF IOC list: GET /f4.exe from 217.23.14.81 (176,128-byte PE32, second EXE retrieved for Dridex). Payload delivered to the host."
+10.0.90.215|31.22.4.176|2019-03-18T22:03:24.350620-0400,31.22.4.176,yes,c2,dridex,High,"PDF IOC list: TLS traffic to 31.22.4.176 port 3389 caused by Dridex; executive summary confirms Dridex infection. Treated as active malware communication (labeler judgment: the PDF does not use the word C2)."
+10.0.90.215|31.22.4.176|2019-03-19T00:50:10.605421-0400,31.22.4.176,yes,c2,dridex,High,"Same IOC as the previous row (31.22.4.176, Dridex TLS traffic), second burst of alerts about 2h46m later. Same campaign, same reasoning."
