@@ -137,3 +137,9 @@ def test_clean_incident_with_empty_list_flags_has_no_flags(conn):
     conn.execute("INSERT INTO incident_triage VALUES (1,'ollama','m','ok','s','[]','high','{}',NULL,'[]')")
     conn.commit()
     assert review.load_incidents(conn)[0]["flags"] == []
+
+
+def test_missing_reviews_table_means_no_reviews(conn):
+    conn.execute("DROP TABLE incident_reviews")
+    add_incident(conn, 1, score=80)
+    assert review.load_incidents(conn)[0]["review"] is None

@@ -63,7 +63,10 @@ def add_review(conn, key, decision, note="", override_band=None) -> None:
 def latest_reviews(conn) -> dict:
     """Newest review per incident key (later rows overwrite earlier ones)."""
     conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT * FROM incident_reviews ORDER BY id ASC")
+    try:
+        rows = conn.execute("SELECT * FROM incident_reviews ORDER BY id ASC").fetchall()
+    except sqlite3.OperationalError:  # table not created yet: the dashboard has never opened this database
+        return {}
     return {r["incident_key"]: dict(r) for r in rows}
 
 
