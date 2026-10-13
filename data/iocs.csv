@@ -1,0 +1,10 @@
+ip,port,description,role
+209.141.34.8,80,GET /test1.exe (first EXE for Remcos RAT),payload_delivery
+103.1.184.108,2404,Remcos RAT traffic to toptoptop1.online,c2
+217.23.14.81,80,GET /f4.exe (second EXE for Dridex),payload_delivery
+31.22.4.176,3389,TLS traffic caused by Dridex,c2
+203.45.1.75,443,TLS traffic caused by Dridex,c2
+115.112.43.81,443,TLS traffic caused by Dridex,c2
+46.105.131.77,443,TLS traffic caused by Dridex,c2
+109.230.231.176,443,attempted TCP connections with no server response,attempt
+189.189.64.242,443,attempted TCP connections with no server response,attempt
