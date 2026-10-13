@@ -1,0 +1,9 @@
+Recorded: 2026-10-13T20:33:26Z
+This is Suricata version 8.0.7 RELEASE
+Rules file: /opt/homebrew/var/lib/suricata/rules/suricata.rules
+-rw-r--r--  1 vivekjoshiamarlapudi  admin  45609358 Oct 11 22:11 /opt/homebrew/var/lib/suricata/rules/suricata.rules
+47fbbf360be3dbca648093a581ec995a0dc1676b65614670115b4ab95509fe6e  /opt/homebrew/var/lib/suricata/rules/suricata.rules
+Capture 1 Suricata output:
+-rw-r--r--  1 vivekjoshiamarlapudi  staff  928689 Oct 11 22:26 output/eve.json
+Python 3.12.15
+Pipeline code commit: 9fdb41d17dba192dd250a0c27d02480195e31abf
