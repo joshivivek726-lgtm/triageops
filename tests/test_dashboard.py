@@ -36,9 +36,9 @@ def db(tmp_path):
     c.execute("INSERT INTO incident_scores VALUES (1,85,'High',?,?)",
               (json.dumps(["+30: top severity"]), json.dumps([{"id": "T1071", "name": "App Layer", "tactic": "C2"}])))
     c.execute("INSERT INTO incident_scores VALUES (2,45,'Medium',?,?)", (json.dumps(["+30: top severity"]), "[]"))
-    c.execute("INSERT INTO incident_triage VALUES (1,'mock','m','ok','<img src=x> summary',?, 'high','{}',NULL,NULL)",
+    c.execute("INSERT INTO incident_triage VALUES (1,'mock','m','ok','<img src=x> summary',?, 'high','{}',NULL,'[]')",
               (json.dumps(["Isolate host"]),))
-    c.execute("INSERT INTO incident_triage VALUES (2,'mock','m','ok','summary',?, 'low','{}',NULL,'injection_hint')",
+    c.execute("INSERT INTO incident_triage VALUES (2,'mock','m','ok','summary',?, 'low','{}',NULL,'[\"injection_hint\"]')",
               (json.dumps(["Verify"]),))
     c.commit()
     c.close()
@@ -101,3 +101,14 @@ def test_override_without_note_is_rejected_then_valid_one_saved(db):
     assert saved(db) == [("override", "Low")]
     scores = sqlite3.connect(db).execute("SELECT score FROM incident_scores ORDER BY incident_id").fetchall()
     assert scores == [(85,), (45,)]  # a review never changes a rule score
+
+
+def test_empty_flag_list_means_no_warning_anywhere(db):
+    c = sqlite3.connect(db)
+    c.execute("UPDATE incident_triage SET flags = '[]'")  # the real stored format for "no flags"
+    c.commit()
+    c.close()
+    at = start(db)
+    at.selectbox[0].select(2).run()
+    assert len(at.warning) == 0
+    assert set(at.dataframe[0].value["Injection warning"]) == {""}

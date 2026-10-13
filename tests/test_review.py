@@ -117,3 +117,23 @@ def test_review_survives_incident_table_rebuild(conn):
     inc = review.load_incidents(conn)[0]
     assert inc["id"] == 7
     assert inc["review"]["decision"] == "approve"
+
+
+@pytest.mark.parametrize("stored, expected", [
+    (None, []),
+    ("", []),
+    ("[]", []),            # the format Day 4 actually stores for a clean incident
+    ("null", []),
+    ("  [ ]  ", []),
+    ('["ignore previous instructions"]', ["ignore previous instructions"]),
+    ("injection_hint", ["injection_hint"]),   # unknown text still raises a warning
+])
+def test_flag_parsing(stored, expected):
+    assert review._flag_list(stored) == expected
+
+
+def test_clean_incident_with_empty_list_flags_has_no_flags(conn):
+    add_incident(conn, 1, score=80)
+    conn.execute("INSERT INTO incident_triage VALUES (1,'ollama','m','ok','s','[]','high','{}',NULL,'[]')")
+    conn.commit()
+    assert review.load_incidents(conn)[0]["flags"] == []

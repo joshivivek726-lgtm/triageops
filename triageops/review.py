@@ -78,6 +78,25 @@ def _json_list(text) -> list:
     return value if isinstance(value, list) else []
 
 
+def _flag_list(text) -> list:
+    """Parse the flags column into a list. NULL, '', 'null' and '[]' all mean no flags.
+    Text that is not a JSON list is kept as a single flag, so a real warning is never dropped."""
+    if text is None:
+        return []
+    s = str(text).strip()
+    if not s:
+        return []
+    try:
+        value = json.loads(s)
+    except ValueError:
+        return [s]
+    if not value:
+        return []
+    if isinstance(value, list):
+        return [str(v) for v in value if v not in (None, "")]
+    return [s]
+
+
 _SQL = """
 SELECT i.id, i.host, i.peer, i.first_seen, i.last_seen, i.alert_count,
        i.distinct_signatures, i.top_severity, i.top_signature,
@@ -104,6 +123,7 @@ def load_incidents(conn) -> list:
         d["reasons"] = _json_list(d["reasons"])
         d["techniques"] = _json_list(d["techniques"])
         d["actions"] = _json_list(d["actions"])
+        d["flags"] = _flag_list(d["flags"])
         d["review"] = reviews.get(d["key"])
         out.append(d)
     return out

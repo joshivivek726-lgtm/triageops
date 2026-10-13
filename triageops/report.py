@@ -18,6 +18,13 @@ def clean(text, limit=300) -> str:
     return " ".join(s.split())[:limit]
 
 
+def flag_text(flags, limit=120) -> str:
+    """Detector flags as one cleaned line. Accepts a list (normal) or a plain string."""
+    if isinstance(flags, (list, tuple)):
+        flags = ", ".join(str(f) for f in flags)
+    return clean(flags, limit)
+
+
 def md_code(text, limit=300) -> str:
     """Untrusted text inside an inline code span, so Markdown links and formatting stay inert."""
     return "`" + clean(text, limit).replace("`", "'") + "`"
@@ -90,7 +97,7 @@ def build_markdown(incidents, generated_at=None) -> str:
         if review and review.get("note"):
             lines.append(f"- Analyst note: {md_code(review['note'], 1000)}")
         if inc.get("flags"):
-            lines.append(f"- WARNING: injection hint flagged in signature text: {md_code(inc['flags'], 120)}")
+            lines.append(f"- WARNING: injection hint flagged in signature text: {md_code(flag_text(inc['flags']), 120)}")
         lines += ["", "Evidence:"]
         lines += [f"- {label}: {md_code(value, 120)}" for label, value in evidence_rows(inc)]
         if inc.get("reasons"):

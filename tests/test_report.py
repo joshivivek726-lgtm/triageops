@@ -88,3 +88,13 @@ def test_csv_blocks_formula_injection():
 def test_csv_has_one_row_per_incident():
     text = report.build_csv([make_incident(id=1), make_incident(id=2)])
     assert len(list(csv.reader(io.StringIO(text)))) == 3
+
+
+def test_empty_flags_list_shows_no_warning():
+    md = report.build_markdown([make_incident(flags=[])], generated_at="T")
+    assert "WARNING" not in md
+    assert report.build_csv([make_incident(flags=[])]).splitlines()[1].endswith(",no")
+
+
+def test_flag_text_joins_lists():
+    assert report.flag_text(["a", "b"]) == "a, b"

@@ -103,7 +103,7 @@ if inc["flags"]:
         "An injection hint was detected in this incident's signature text. "
         "Treat the AI summary with extra suspicion."
     )
-    st.text("Detector flag: " + report.clean(inc["flags"], 120))
+    st.text("Detector flag: " + report.flag_text(inc["flags"]))
 
 left, right = st.columns(2)
 
