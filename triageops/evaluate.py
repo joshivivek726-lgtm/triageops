@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from triageops import report, review
+from triageops import report, review, scoring
 
 BAND_ORDER = {"Low": 0, "Medium": 1, "High": 2}
 LABEL_COLUMNS = ("incident_key", "peer", "is_malicious", "role", "campaign", "expected_band", "justification")
@@ -162,9 +162,64 @@ def check_totals(results) -> dict:
     return totals
 
 
+# ---------- robustness: leave-one-rule-out ----------
+
+_POINTS = re.compile(r"^\+(\d+):")
+
+
+def reason_points(reasons) -> list:
+    """Points from reason strings such as '+30: top Suricata severity is 1'."""
+    points = []
+    for reason in reasons:
+        match = _POINTS.match(str(reason).strip())
+        if not match:
+            raise ValueError(f"cannot read points from reason {reason!r}")
+        points.append(int(match.group(1)))
+    return points
+
+
+def band_floors() -> dict:
+    """Lowest score of each band, read from scoring.band so the thresholds live in one place."""
+    floors = {}
+    for score in range(101):
+        floors.setdefault(scoring.band(score), score)
+    return floors
+
+
+def sensitivity(inc):
+    """Does removing one rule's points change the band? Returns None for an unscored incident."""
+    if inc.get("score") is None:
+        return None
+    points = reason_points(inc.get("reasons") or [])
+    total = sum(points)
+    if min(total, 100) != inc["score"]:
+        raise ValueError(f"reasons of incident #{inc['id']} add up to {min(total, 100)} "
+                         f"but the stored score is {inc['score']}")
+    band = scoring.band(inc["score"])
+    if band != inc.get("band"):
+        raise ValueError(f"stored band {inc.get('band')!r} of incident #{inc['id']} "
+                         f"does not match its score {inc['score']}")
+    detail = []
+    for p in points:
+        new_band = scoring.band(min(total - p, 100))
+        if new_band != band:
+            detail.append((p, new_band))
+    return {"id": inc["id"], "score": inc["score"], "band": band, "rules": len(points),
+            "flips": len(detail), "headroom": inc["score"] - band_floors()[band], "detail": detail}
+
+
+def robustness(incidents):
+    rows = [r for r in (sensitivity(i) for i in incidents) if r]
+    rows.sort(key=lambda r: r["id"])
+    totals = {"incidents": len(rows), "removals": sum(r["rules"] for r in rows),
+              "flips": sum(r["flips"] for r in rows),
+              "incidents_with_flip": sum(1 for r in rows if r["flips"])}
+    return rows, totals
+
+
 # ---------- report ----------
 
-def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, generated_at=None) -> str:
+def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=None, generated_at=None) -> str:
     stamp = generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
     models = sorted({report.clean(c["inc"].get("model"), 40) for c in checked if c["inc"].get("model")})
     out = [
@@ -194,10 +249,26 @@ def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, generate
                 f"{report.clean(r['description'], 80)} |" for r in missing]
         out.append("")
 
+    if robustness is not None:
+        r_rows, r_totals = robustness
+        out += ["## 3. Robustness of the rule bands (leave-one-rule-out)", "",
+                "For each incident, one rule's points are removed at a time and the band is recomputed with the "
+                "same thresholds scoring.py uses. A band that flips often depends on a few large weights. "
+                "This shows brittleness, not that a band is wrong.", "",
+                "| Incident | Score | Band | Rules | Points above band floor | Removals that change the band | Which |",
+                "|---|---|---|---|---|---|---|"]
+        for r in r_rows:
+            which = "; ".join(f"-{p} gives {b}" for p, b in r["detail"]) or "none"
+            out.append(f"| #{r['id']} | {r['score']} | {r['band']} | {r['rules']} | {r['headroom']} | "
+                       f"{r['flips']} | {which} |")
+        out += ["", f"Result: {r_totals['flips']} of {r_totals['removals']} single-rule removals change a band; "
+                    f"{r_totals['incidents_with_flip']} of {r_totals['incidents']} incidents change band under "
+                    "at least one removal.", ""]
+
     results = [c["checks"] for c in checked]
     totals = check_totals(results)
     valid = sum(1 for r in results if r)
-    out += ["## 3. AI summaries versus the evidence", "",
+    out += ["## 4. AI summaries versus the evidence", "",
             "Rules-only gives a score, its reasons and ATT&CK techniques. Rules plus LLM adds a plain-English "
             "summary and suggested actions. These checks test whether that addition is consistent with the "
             "evidence the pipeline already holds. They are keyword rules, not a judgment of summary quality.", "",
@@ -217,12 +288,14 @@ def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, generate
         i = c["inc"]
         out.append(f"- Incident #{i['id']}: {report.md_code(i.get('summary'), 600)}")
         out += [f"  - action: {report.md_code(a, 300)}" for a in i.get("actions") or []]
-    out += ["", "## 4. What this evaluation cannot show", "",
+    out += ["", "## 5. What this evaluation cannot show", "",
             "- Five incidents from one capture, one labeler. The labels were not blind.",
             "- Every incident is a real infection, so false positives are not measured, and ranking inside "
             "the High band is not labeled, so rank agreement is not evaluated.",
             "- For these five incidents the rule bands were already visible before labeling: Section 1 "
             "confirms what was known, it does not discover it.",
+            "- The robustness check shows how much a band depends on single rules. It does not show that a "
+            "band is right or wrong.",
             "- The summary checks are keyword rules. They cannot understand negation or meaning, and they test "
             "specific failure modes, not whether a summary is good or useful.",
             "- Coverage checks read the summary only; unsupported-claim checks read the summary and the actions.",
@@ -246,13 +319,14 @@ def main(argv=None) -> int:
         conn.close()
         pairs = match_labels(incidents, load_labels(args.labels))
         iocs = load_iocs(args.iocs)
+        robust = robustness([i for i, _ in pairs])
     except (sqlite3.Error, OSError, ValueError) as exc:
         print(f"Evaluation stopped: {report.clean(exc, 500)}", file=sys.stderr)
         return 1
     band_rows, band_counts = band_agreement(pairs)
     cov_rows, cov_counts = ioc_coverage(iocs, ips, {i["peer"] for i in incidents})
     checked = [{"inc": i, "label": lab, "checks": check_summary(i, lab)} for i, lab in pairs]
-    text = build_report(band_rows, band_counts, cov_rows, cov_counts, checked)
+    text = build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=robust)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)

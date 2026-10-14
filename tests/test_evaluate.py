@@ -220,7 +220,8 @@ def files(tmp_path):
     c.execute("INSERT INTO alerts VALUES (1,'10.0.0.1','1.2.3.4')")
     c.execute("INSERT INTO incidents VALUES (1,'10.0.0.1','1.2.3.4','t1','t2',5,1,1,'ET MALWARE Remcos RAT Checkin')")
     c.execute("INSERT INTO incident_enrichment VALUES (1,30.0,1.0,0.03,1,0,0,NULL)")
-    c.execute("INSERT INTO incident_scores VALUES (1,85,'High','[]','[]')")
+    c.execute("INSERT INTO incident_scores VALUES (1,85,'High',?,'[]')",
+              ('["+30: top severity", "+30: regular timing", "+15: ET MALWARE", "+10: volume"]',))
     c.execute("INSERT INTO incident_triage VALUES (1,'mock','m','ok','High volume on host 10.0.0.1','[]','high','{}',NULL,'[]')")
     c.commit()
     c.close()
@@ -261,3 +262,99 @@ def test_missing_database_stops_with_error_and_creates_nothing(files):
     missing = db.parent / "nope.db"
     code = evaluate.main(["--db", str(missing), "--labels", str(labels), "--iocs", str(iocs)])
     assert code == 1 and not missing.exists()
+
+
+# ---------- robustness: leave-one-rule-out ----------
+
+from triageops import scoring  # noqa: E402
+
+
+def scored(reasons, score, band, **over):
+    return inc(reasons=reasons, score=score, band=band, **over)
+
+
+def test_reason_points_reads_the_leading_number():
+    assert evaluate.reason_points(["+30: a", "+5: b"]) == [30, 5]
+
+
+def test_reason_points_rejects_an_unreadable_reason():
+    with pytest.raises(ValueError, match="cannot read points"):
+        evaluate.reason_points(["+30: a", "bonus for being scary"])
+
+
+def test_band_floors_agree_with_the_scoring_module():
+    floors = evaluate.band_floors()
+    assert set(floors) == {"Low", "Medium", "High"}
+    for name, floor in floors.items():
+        assert scoring.band(floor) == name
+        if floor > 0:
+            assert scoring.band(floor - 1) != name
+
+
+def test_sensitivity_counts_band_changes_for_a_known_incident():
+    row = evaluate.sensitivity(scored(["+30: a", "+25: b", "+15: c", "+10: d"], 80, "High"))
+    assert row["rules"] == 4 and row["flips"] == 3 and row["headroom"] == 10
+    assert row["detail"] == [(30, "Medium"), (25, "Medium"), (15, "Medium")]
+
+
+def test_sensitivity_respects_the_100_point_cap():
+    # 120 raw points are capped to 100. Removing 20 leaves 100 (no change); removing 60 leaves 60 (Medium).
+    row = evaluate.sensitivity(scored(["+60: a", "+40: b", "+20: c"], 100, "High"))
+    assert row["flips"] == 1 and row["detail"] == [(60, "Medium")]
+
+
+def test_reasons_that_do_not_add_up_to_the_score_are_an_error():
+    with pytest.raises(ValueError, match="add up"):
+        evaluate.sensitivity(scored(["+30: a"], 85, "High", id=7))
+
+
+def test_stored_band_must_agree_with_the_score():
+    with pytest.raises(ValueError, match="band"):
+        evaluate.sensitivity(scored(["+30: a", "+30: b"], 60, "High", id=7))
+
+
+def test_unscored_incident_is_left_out_of_robustness():
+    rows, totals = evaluate.robustness([scored([], None, None), scored(["+45: a"], 45, "Medium")])
+    assert totals["incidents"] == 1 and rows[0]["band"] == "Medium"
+
+
+def test_robustness_totals():
+    rows, totals = evaluate.robustness([
+        scored(["+30: a", "+25: b", "+15: c", "+10: d"], 80, "High", id=1),
+        scored(["+30: a", "+15: b"], 45, "Medium", id=2),
+    ])
+    assert totals == {"incidents": 2, "removals": 6, "flips": 5, "incidents_with_flip": 2}
+    assert [r["id"] for r in rows] == [1, 2]
+
+
+def build_with_robustness(**over):
+    i = scored(["+30: a", "+30: b", "+15: c", "+10: d"], 85, "High", **over)
+    pairs = [(i, label())]
+    rows, counts = evaluate.band_agreement(pairs)
+    cov_rows, cov_counts = evaluate.ioc_coverage([], set(), set())
+    checked = [{"inc": i, "label": label(), "checks": evaluate.check_summary(i, label())}]
+    return evaluate.build_report(rows, counts, cov_rows, cov_counts, checked,
+                                 robustness=evaluate.robustness([i]), generated_at="T")
+
+
+def test_report_has_a_robustness_section_that_states_what_it_does_not_show():
+    text = build_with_robustness()
+    assert "Robustness of the rule bands" in text
+    assert "not that a band is wrong" in text
+
+
+def test_report_without_robustness_data_has_no_such_section():
+    assert "Robustness of the rule bands" not in build()
+
+
+def test_end_to_end_report_includes_robustness_and_rejects_inconsistent_scores(files):
+    db, labels, iocs, out = files
+    assert evaluate.main(["--db", str(db), "--labels", str(labels), "--iocs", str(iocs), "--out", str(out)]) == 0
+    assert "Robustness of the rule bands" in out.read_text()
+    c = sqlite3.connect(db)
+    c.execute("UPDATE incident_scores SET score = 99")  # reasons now add up to 85, not 99
+    c.commit()
+    c.close()
+    out2 = out.parent / "second.md"
+    code = evaluate.main(["--db", str(db), "--labels", str(labels), "--iocs", str(iocs), "--out", str(out2)])
+    assert code == 1 and not out2.exists()

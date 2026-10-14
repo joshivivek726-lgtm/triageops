@@ -71,3 +71,10 @@ Future work.
 
 Document these findings (this file), add a robustness check to evaluate.py, then test on a second capture
 under the protocol in docs/EVALUATION_PROTOCOL.md.
+
+## Update after Part B
+
+evaluate.py now reproduces finding 4: 11 of 17 single-rule removals change a band (#1 3 of 4, #2 2 of 4,
+#3 2 of 5, #4 2 of 2, #5 2 of 2), and all 5 incidents change band under at least one removal. See section 3
+of docs/evaluation.md. The original text above is unchanged; the Git tag protocol-v1 still shows this
+file as first written.
