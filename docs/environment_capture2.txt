@@ -1,0 +1,6 @@
+Recorded: 2026-10-14T01:08:58Z
+Capture: 2019-08-20 traffic analysis exercise (Badbundt), malware-traffic-analysis.net
+500da44cbb442f282549a28815bec1dc55e6c0120286c532c43f8dd4a8c5d94d  data/pcaps/2019-08-20-traffic-analysis-exercise.pcap
+-rw-r--r--@ 1 vivekjoshiamarlapudi  staff  13244754 Oct 13 21:06 data/pcaps/2019-08-20-traffic-analysis-exercise.pcap
+This is Suricata version 8.0.7 RELEASE
+47fbbf360be3dbca648093a581ec995a0dc1676b65614670115b4ab95509fe6e  /opt/homebrew/var/lib/suricata/rules/suricata.rules
