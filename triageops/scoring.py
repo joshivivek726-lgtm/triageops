@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 DB_PATH = Path("data/triageops.db")
@@ -37,8 +38,27 @@ def map_attack(signatures: list[str], beacon_like, suricata_ids=()) -> list[dict
     return [{"id": t[0], "name": t[1], "tactic": t[2]} for t in sorted(found.values())]
 
 
-def score_incident(row, signatures: list[str]) -> tuple[int, list[str]]:
-    """Add up points from fixed rules. Every point comes with a written reason."""
+BURST_GAP_S = 1.0            # candidate change: alerts within this gap belong to one burst
+MULTISTAGE_MIN_BURSTS = 2    # candidate change: multi-stage points also need this many bursts
+
+
+def count_bursts(timestamps) -> int:
+    """Runs of alerts in which each alert is at most BURST_GAP_S after the previous one."""
+    times = sorted(datetime.fromisoformat(t) for t in timestamps if t)
+    if not times:
+        return 0
+    bursts = 1
+    for prev, cur in zip(times, times[1:]):
+        if (cur - prev).total_seconds() > BURST_GAP_S:
+            bursts += 1
+    return bursts
+
+
+def score_incident(row, signatures: list[str], bursts=None) -> tuple[int, list[str]]:
+    """Add up points from fixed rules. Every point comes with a written reason.
+
+    bursts=None keeps the frozen rule (no burst condition). score_all always passes the burst count.
+    """
     pts = 0
     reasons = []
 
@@ -63,7 +83,8 @@ def score_incident(row, signatures: list[str]) -> tuple[int, list[str]]:
         add(10, f"high alert volume ({row['alert_count']} alerts)")
     elif row["alert_count"] >= 10:
         add(5, f"moderate alert volume ({row['alert_count']} alerts)")
-    if row["distinct_signatures"] >= 5:
+    multistage_bursts_ok = bursts is None or bursts >= MULTISTAGE_MIN_BURSTS
+    if row["distinct_signatures"] >= 5 and multistage_bursts_ok:
         add(10, f"{row['distinct_signatures']} different signatures fired (multi-stage evidence)")
     return min(pts, 100), reasons
 
@@ -90,7 +111,9 @@ def score_all(db_path: Path = DB_PATH) -> int:
     for row in incidents:
         sigs = [r[0] for r in conn.execute(
             "SELECT signature FROM alerts WHERE incident_id = ?", (row["id"],))]
-        score, reasons = score_incident(row, sigs)
+        stamps = [r[0] for r in conn.execute(
+            "SELECT timestamp FROM alerts WHERE incident_id = ?", (row["id"],))]
+        score, reasons = score_incident(row, sigs, bursts=count_bursts(stamps))
         suri_ids = {t for (m,) in conn.execute(
             "SELECT DISTINCT mitre_techniques FROM alerts "
             "WHERE incident_id = ? AND mitre_techniques IS NOT NULL",
