@@ -54,6 +54,14 @@ def load_labels(path) -> list:
     for row in rows:
         if row["expected_band"] not in BAND_ORDER:
             raise ValueError(f"{path}: expected_band must be one of {list(BAND_ORDER)}, got {row['expected_band']!r}")
+        kind, key = row["is_malicious"], row["incident_key"]
+        if kind not in ("yes", "unconfirmed"):
+            raise ValueError(f"{path}: is_malicious must be 'yes' or 'unconfirmed', got {kind!r}")
+        if kind == "unconfirmed":
+            if row["expected_band"] != "Low" or row["role"] or row["campaign"]:
+                raise ValueError(f"{path}: unconfirmed rows must be Low with no role or campaign ({key})")
+        elif not (row["role"] and row["campaign"]):
+            raise ValueError(f"{path}: confirmed rows need role and campaign ({key})")
     return rows
 
 
@@ -104,12 +112,24 @@ def band_outcome(rule_band, expected) -> str:
 
 
 def band_agreement(pairs):
-    rows = [{"id": i["id"], "peer": i["peer"], "score": i["score"], "band": i["band"],
-             "expected": lab["expected_band"], "outcome": band_outcome(i["band"], lab["expected_band"])}
-            for i, lab in pairs]
+    """Rule band versus label for every incident. Counts cover confirmed (is_malicious = yes) incidents only.
+    Unconfirmed incidents keep their own outcome labels and are reported separately."""
+    rows = []
+    for i, lab in pairs:
+        kind = lab.get("is_malicious", "yes")
+        outcome = band_outcome(i["band"], lab["expected_band"])
+        if kind == "unconfirmed" and outcome != "unscored":
+            outcome = "unconfirmed: Low" if outcome == "match" else "unconfirmed: above Low"
+        rows.append({"id": i["id"], "peer": i["peer"], "score": i["score"], "band": i["band"],
+                     "expected": lab["expected_band"], "malicious": kind, "outcome": outcome})
     rows.sort(key=lambda r: r["id"])
-    counts = Counter(r["outcome"] for r in rows)
+    counts = Counter(r["outcome"] for r in rows if r["malicious"] == "yes")
     return rows, {k: counts.get(k, 0) for k in ("match", "under-triaged", "over-triaged", "unscored")}
+
+
+def unconfirmed_summary(rows) -> dict:
+    unc = [r for r in rows if r.get("malicious") == "unconfirmed"]
+    return {"total": len(unc), "above_low": sum(1 for r in unc if r["outcome"] == "unconfirmed: above Low")}
 
 
 def ioc_coverage(iocs, alert_ips, peers):
@@ -219,26 +239,45 @@ def robustness(incidents):
 
 # ---------- report ----------
 
-def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=None, generated_at=None) -> str:
+DEFAULT_GROUND_TRUTH = "Ground truth: data/labels.csv and data/iocs.csv, from the 2019-03-19 answers PDF."
+DEFAULT_LABELING_NOTE = "The labels were NOT blind: see data/LABELING_RULES.md."
+
+
+def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=None, generated_at=None,
+                 ground_truth=DEFAULT_GROUND_TRUTH, labeling_note=DEFAULT_LABELING_NOTE) -> str:
     stamp = generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
     models = sorted({report.clean(c["inc"].get("model"), 40) for c in checked if c["inc"].get("model")})
+    confirmed = [r for r in band_rows if r.get("malicious", "yes") == "yes"]
+    unconfirmed = [r for r in band_rows if r.get("malicious", "yes") == "unconfirmed"]
+    unc = unconfirmed_summary(band_rows)
     out = [
-        "# TriageOps evaluation (Day 6)", "",
+        "# TriageOps evaluation", "",
         f"Generated: {stamp}",
         f"Model that wrote the AI summaries: {', '.join(models) or 'none'}",
-        "Ground truth: data/labels.csv and data/iocs.csv, from the 2019-03-19 answers PDF.",
-        "The labels were NOT blind: see data/LABELING_RULES.md.", "",
-        "## 1. Rule bands versus labels", "",
+        ground_truth,
+        labeling_note, "",
+        "## 1. Rule bands versus confirmed labels", "",
         "| Incident | Peer | Rule score | Rule band | Expected band | Result |",
         "|---|---|---|---|---|---|",
     ]
-    for r in band_rows:
+    for r in confirmed:
         out.append(f"| #{r['id']} | {report.clean(r['peer'], 40)} | {report.clean(r['score'], 6)} | "
                    f"{report.clean(r['band'], 10)} | {report.clean(r['expected'], 10)} | {r['outcome']} |")
-    n = len(band_rows)
+    n = len(confirmed)
     out += ["", f"Result: {band_counts['match']} of {n} match, {band_counts['under-triaged']} under-triaged, "
                 f"{band_counts['over-triaged']} over-triaged, {band_counts['unscored']} unscored.", "",
-            "## 2. IOC coverage", "",
+            "## 1b. Unconfirmed incidents (not confirmed as malicious)", "",
+            "These incidents are not on the answers' list of malicious activity. Unconfirmed does not mean benign. "
+            "A rule band above Low is not confirmed as wrong: the answers may simply not list all activity. "
+            "They are shown here and are not counted in section 1.", ""]
+    if unconfirmed:
+        out += ["| Incident | Peer | Rule score | Rule band | Result |", "|---|---|---|---|---|"]
+        out += [f"| #{r['id']} | {report.clean(r['peer'], 40)} | {report.clean(r['score'], 6)} | "
+                f"{report.clean(r['band'], 10)} | {r['outcome']} |" for r in unconfirmed]
+        out += ["", f"Result: {unc['above_low']} of {unc['total']} unconfirmed incidents are scored above Low.", ""]
+    else:
+        out += ["None in this capture.", ""]
+    out += ["## 2. IOC coverage", "",
             f"{cov_counts['in_alerts']} of {cov_counts['total']} IOC addresses appear in at least one alert; "
             f"{cov_counts['has_incident']} of {cov_counts['total']} are the peer of an incident.",
             "No alert means the Suricata rules did not fire on that traffic, not that nothing happened.", ""]
@@ -288,12 +327,15 @@ def build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustne
         i = c["inc"]
         out.append(f"- Incident #{i['id']}: {report.md_code(i.get('summary'), 600)}")
         out += [f"  - action: {report.md_code(a, 300)}" for a in i.get("actions") or []]
-    out += ["", "## 5. What this evaluation cannot show", "",
-            "- Five incidents from one capture, one labeler. The labels were not blind.",
-            "- Every incident is a real infection, so false positives are not measured, and ranking inside "
-            "the High band is not labeled, so rank agreement is not evaluated.",
-            "- For these five incidents the rule bands were already visible before labeling: Section 1 "
-            "confirms what was known, it does not discover it.",
+    out += ["", "## 5. What this evaluation cannot show", ""]
+    if unconfirmed:
+        out.append(f"- {len(unconfirmed)} incident(s) are unconfirmed. They are not confirmed false positives, "
+                   "and they cannot be measured as false positives either way.")
+    else:
+        out.append("- Every incident here is confirmed malicious, so false positives are not measured, and "
+                   "ranking inside the High band is not labeled, so rank agreement is not evaluated.")
+    out += [f"- {labeling_note}",
+            f"- {len(band_rows)} incidents from one capture, one labeler.",
             "- The robustness check shows how much a band depends on single rules. It does not show that a "
             "band is right or wrong.",
             "- The summary checks are keyword rules. They cannot understand negation or meaning, and they test "
@@ -311,6 +353,10 @@ def main(argv=None) -> int:
     parser.add_argument("--labels", default="data/labels.csv")
     parser.add_argument("--iocs", default="data/iocs.csv")
     parser.add_argument("--out", default=None, help="also write the report to this file")
+    parser.add_argument("--ground-truth", default=DEFAULT_GROUND_TRUTH,
+                        help="one line saying where the ground truth came from")
+    parser.add_argument("--labeling-note", default=DEFAULT_LABELING_NOTE,
+                        help="one line saying how and when the labels were written")
     args = parser.parse_args(argv)
     try:
         conn = open_readonly(args.db)
@@ -326,7 +372,8 @@ def main(argv=None) -> int:
     band_rows, band_counts = band_agreement(pairs)
     cov_rows, cov_counts = ioc_coverage(iocs, ips, {i["peer"] for i in incidents})
     checked = [{"inc": i, "label": lab, "checks": check_summary(i, lab)} for i, lab in pairs]
-    text = build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=robust)
+    text = build_report(band_rows, band_counts, cov_rows, cov_counts, checked, robustness=robust,
+                        ground_truth=args.ground_truth, labeling_note=args.labeling_note)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text)

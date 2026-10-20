@@ -358,3 +358,124 @@ def test_end_to_end_report_includes_robustness_and_rejects_inconsistent_scores(f
     out2 = out.parent / "second.md"
     code = evaluate.main(["--db", str(db), "--labels", str(labels), "--iocs", str(iocs), "--out", str(out2)])
     assert code == 1 and not out2.exists()
+
+
+# ---------- test capture: unconfirmed incidents, caller-supplied wording ----------
+
+LABEL_HEADER = "incident_key,peer,is_malicious,role,campaign,expected_band,justification"
+
+
+def write_label_rows(path, rows):
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(LABEL_HEADER.split(","))
+        w.writerows(rows)
+    return path
+
+
+def unconfirmed_label(**over):
+    base = {"incident_key": "10.0.0.1|1.2.3.4|t1", "peer": "1.2.3.4", "is_malicious": "unconfirmed",
+            "role": "", "campaign": "", "expected_band": "Low", "justification": "j"}
+    base.update(over)
+    return base
+
+
+def test_unconfirmed_row_loads_when_low_and_empty(tmp_path):
+    p = write_label_rows(tmp_path / "l.csv", [["k|p|t", "p", "unconfirmed", "", "", "Low", "not named"]])
+    assert evaluate.load_labels(p)[0]["is_malicious"] == "unconfirmed"
+
+
+def test_unconfirmed_row_must_be_low(tmp_path):
+    p = write_label_rows(tmp_path / "l.csv", [["k|p|t", "p", "unconfirmed", "", "", "High", "j"]])
+    with pytest.raises(ValueError, match="unconfirmed rows"):
+        evaluate.load_labels(p)
+
+
+def test_unconfirmed_row_must_not_name_a_role(tmp_path):
+    p = write_label_rows(tmp_path / "l.csv", [["k|p|t", "p", "unconfirmed", "c2", "", "Low", "j"]])
+    with pytest.raises(ValueError, match="unconfirmed rows"):
+        evaluate.load_labels(p)
+
+
+def test_confirmed_row_needs_role_and_campaign(tmp_path):
+    p = write_label_rows(tmp_path / "l.csv", [["k|p|t", "p", "yes", "", "ursnif", "High", "j"]])
+    with pytest.raises(ValueError, match="role and campaign"):
+        evaluate.load_labels(p)
+
+
+def test_is_malicious_must_be_yes_or_unconfirmed(tmp_path):
+    p = write_label_rows(tmp_path / "l.csv", [["k|p|t", "p", "no", "c2", "x", "Low", "j"]])
+    with pytest.raises(ValueError, match="is_malicious"):
+        evaluate.load_labels(p)
+
+
+def test_unconfirmed_incident_is_not_counted_as_over_triaged():
+    rows, counts = evaluate.band_agreement([(inc(id=1, band="Medium"), unconfirmed_label())])
+    assert counts == {"match": 0, "under-triaged": 0, "over-triaged": 0, "unscored": 0}
+    assert rows[0]["outcome"] == "unconfirmed: above Low"
+
+
+def test_unconfirmed_incident_at_low_is_reported_as_low():
+    rows, _ = evaluate.band_agreement([(inc(id=1, band="Low", score=10), unconfirmed_label())])
+    assert rows[0]["outcome"] == "unconfirmed: Low"
+
+
+def test_unconfirmed_summary_counts_incidents_above_low():
+    pairs = [(inc(id=1, band="Medium"), unconfirmed_label()),
+             (inc(id=2, band="Low", score=10), unconfirmed_label())]
+    rows, _ = evaluate.band_agreement(pairs)
+    assert evaluate.unconfirmed_summary(rows) == {"total": 2, "above_low": 1}
+
+
+def test_confirmed_counts_ignore_unconfirmed_rows():
+    pairs = [(inc(id=1, band="High"), label()), (inc(id=2, band="High"), unconfirmed_label())]
+    _, counts = evaluate.band_agreement(pairs)
+    assert counts["match"] == 1 and sum(counts.values()) == 1
+
+
+def report_for(pairs, **kw):
+    rows, counts = evaluate.band_agreement(pairs)
+    cov_rows, cov_counts = evaluate.ioc_coverage([], set(), set())
+    checked = [{"inc": i, "label": lab, "checks": evaluate.check_summary(i, lab)} for i, lab in pairs]
+    return evaluate.build_report(rows, counts, cov_rows, cov_counts, checked, generated_at="T", **kw)
+
+
+def test_report_lists_unconfirmed_incidents_in_their_own_section():
+    pairs = [(inc(id=1, band="High"), label()),
+             (inc(id=2, band="Medium", key="10.0.0.1|1.2.3.4|t2"),
+              unconfirmed_label(incident_key="10.0.0.1|1.2.3.4|t2"))]
+    text = report_for(pairs)
+    section = text.split("## 1b.", 1)[1].split("## 2.", 1)[0]
+    assert "#2" in section and "#1" not in section
+    assert "not confirmed as wrong" in section
+
+
+def test_report_without_unconfirmed_incidents_says_none():
+    assert "None in this capture." in report_for([(inc(), label())])
+
+
+def test_report_takes_its_ground_truth_and_labeling_note_from_the_caller():
+    text = report_for([(inc(), label())],
+                      ground_truth="Ground truth: data/labels_capture2.csv, from the 2019-08-20 answers PDF.",
+                      labeling_note="The labels were written before any score existed for this capture.")
+    assert "2019-08-20 answers PDF" in text
+    assert "2019-03-19" not in text
+    assert "written before any score existed" in text
+    assert "NOT blind" not in text
+
+
+def test_end_to_end_unconfirmed_row_is_reported_separately(files):
+    db, labels, iocs, out = files
+    write_label_rows(labels, [["10.0.0.1|1.2.3.4|t1", "1.2.3.4", "unconfirmed", "", "", "Low", "not named in PDF"]])
+    code = evaluate.main(["--db", str(db), "--labels", str(labels), "--iocs", str(iocs), "--out", str(out)])
+    assert code == 0
+    assert "## 1b. Unconfirmed incidents" in out.read_text()
+
+
+def test_end_to_end_accepts_wording_from_the_command_line(files):
+    db, labels, iocs, out = files
+    code = evaluate.main(["--db", str(db), "--labels", str(labels), "--iocs", str(iocs), "--out", str(out),
+                          "--ground-truth", "Ground truth: custom source.", "--labeling-note", "Custom note."])
+    assert code == 0
+    text = out.read_text()
+    assert "Ground truth: custom source." in text and "Custom note." in text
