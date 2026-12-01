@@ -48,3 +48,14 @@ capture 2. If it misfires, that is a finding.
   Copy the database before enrich runs, and record its checksum.
 - Both results go in the report, frozen first. The frozen result is the main result.
 - If the candidate changes a capture 2 band, report it. Do not pick whichever version looks better.
+
+## Result on capture 2 (added after the run)
+
+The frozen and candidate reports are identical. Cause, checked directly with count_bursts on the
+capture 2 database: only 2 incidents have at least 5 distinct signatures, and both span several
+bursts (#10: 12 signatures, 7 bursts; #6: 7 signatures, 9 bursts). The burst condition is
+therefore satisfied for both and the multi-stage points are unchanged. Every other incident has
+fewer than 5 signatures, so the rule never applies to it.
+
+Finding: C1 has no effect on capture 2. It does not explain the 7 under-triaged incidents.
+The frozen result remains the main result. No claim is made that C1 improves accuracy.
