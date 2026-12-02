@@ -1,3 +1,22 @@
+# TriageOps
+
+[![CI](https://github.com/joshivivek726-lgtm/triageops/actions/workflows/ci.yml/badge.svg)](https://github.com/joshivivek726-lgtm/triageops/actions/workflows/ci.yml)
+
+AI-assisted SOC alert triage. TriageOps turns raw Suricata alerts into a short, ranked list of incidents.
+Each incident gets a transparent rule-based score, MITRE ATT&CK suggestions, and an LLM-written summary
+that is shown as **unverified** next to the evidence. A Streamlit dashboard lets a human review it.
+
+**Design rule:** the rules own the score. The local LLM only explains and recommends, its output is treated
+as untrusted, and analyst decisions are stored separately and never change a score.
+
+![Dashboard overview](docs/images/dashboard-overview.png)
+
+## How it works
+
+```
+Suricata eve.json -> ingest -> correlate -> enrich -> score -> LLM triage -> analyst dashboard
+                     SQLite    incidents    evidence   rules    llama3.2:3b     approve / override / escalate
+```
 
 | Stage | What it does |
 |---|---|
@@ -29,6 +48,7 @@ score existed for this capture, following the protocol in [docs/EVALUATION_PROTO
 so treat this as a sanity check only, not as accuracy.
 
 What this means:
+
 - The rules **under-rank** real malicious activity. The weights were never validated and did not generalize.
   I did not tune them on capture 2, because that would make the test meaningless.
 - Several scores sit close to a band boundary: removing one rule's points often changes the band.
@@ -104,4 +124,3 @@ exercises). The label and IOC files in `data/` were transcribed from those answe
 are included and no malware samples were downloaded or run. Credit for the exercises belongs to their author.
 
 Code is MIT licensed (see [LICENSE](LICENSE)). The license covers the code, not the third-party exercises.
-EOF
