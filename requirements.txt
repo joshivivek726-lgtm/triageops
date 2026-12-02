@@ -1,3 +1,2 @@
-pydantic>=2.0
-pytest
-streamlit
+pydantic==2.14.1
+streamlit==1.65.0
